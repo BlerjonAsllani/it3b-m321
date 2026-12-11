@@ -1,6 +1,8 @@
 package ch.benedict.m321.chat.live;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,6 +18,7 @@ import org.springframework.amqp.rabbit.connection.CachingConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter.DataWithMediaType;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.testcontainers.containers.RabbitMQContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -26,6 +29,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
@@ -112,6 +116,89 @@ class LiveDeliveryIntegrationTest {
             assertNotNull(admin.getQueueProperties(queueB.getName()));
         } finally {
             connection.destroy();
+        }
+    }
+
+    /**
+     * Prüft die Wiederverbindung nach einer Nachricht und das Nachholen von 50 Ereignissen über RabbitMQ.
+     */
+    @Test
+    void replaysExactlyMessagesAfterLastEventIdThenContinuesLive() throws Exception {
+        CachingConnectionFactory connection = connectionFactory();
+        try {
+            String exchangeName = EXCHANGE + ".replay";
+            String queueName = "chat-live-replay-test";
+            FanoutExchange exchange = new FanoutExchange(exchangeName, false, false);
+            Queue queue = QueueBuilder.nonDurable(queueName).build();
+            RabbitAdmin admin = new RabbitAdmin(connection);
+            admin.declareExchange(exchange);
+            admin.declareQueue(queue);
+            admin.declareBinding(BindingBuilder.bind(queue).to(exchange));
+
+            ObjectMapper objectMapper = Jackson2ObjectMapperBuilder.json()
+                    .featuresToDisable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+                    .build();
+            RabbitTemplate template = new RabbitTemplate(connection);
+            LiveMessageDispatcher dispatcher = new LiveMessageDispatcher();
+            LiveMessageListener listener = new LiveMessageListener(objectMapper, dispatcher);
+            Message marker = message(0);
+            deliver(template, exchangeName, queueName, listener, marker, objectMapper);
+            for (int index = 1; index <= 50; index++) {
+                deliver(template, exchangeName, queueName, listener, message(index), objectMapper);
+            }
+
+            RecordingEmitter emitter = new RecordingEmitter();
+            dispatcher.openStream(ROOM_A, marker.id(), emitter);
+
+            assertEquals(50, emitter.messages.size());
+            for (int index = 0; index < 50; index++) {
+                assertEquals(message(index + 1).id(), emitter.messages.get(index).id());
+            }
+
+            deliver(template, exchangeName, queueName, listener, message(51), objectMapper);
+            assertEquals(51, emitter.messages.size());
+            assertEquals(message(51).id(), emitter.messages.get(50).id());
+        } finally {
+            connection.destroy();
+        }
+    }
+
+    /**
+     * Publiziert eine Nachricht und leitet die Queue-Kopie durch den Listener.
+     */
+    private void deliver(RabbitTemplate template, String exchangeName, String queueName,
+                         LiveMessageListener listener, Message message, ObjectMapper objectMapper)
+            throws Exception {
+        template.convertAndSend(exchangeName, "", objectMapper.writeValueAsString(message));
+        String received = (String) template.receiveAndConvert(queueName, 5000);
+        listener.receive(received);
+    }
+
+    /**
+     * Erstellt eine Nachricht mit stabiler ID für den Replay-Test.
+     */
+    private Message message(int index) {
+        return new Message(new UUID(0L, index + 1L), ROOM_A, "alice", "Nachricht " + index,
+                Instant.parse("2026-11-01T12:00:00Z").plusSeconds(index));
+    }
+
+    /**
+     * Zeichnet SSE-Datensätze auf, damit Reihenfolge und Anzahl geprüft werden können.
+     */
+    private static class RecordingEmitter extends SseEmitter {
+
+        private final List<Message> messages = new ArrayList<>();
+
+        /**
+         * Liest die Nachricht aus einem SSE-Ereignis für die Testaussage.
+         */
+        @Override
+        public void send(SseEventBuilder event) {
+            for (DataWithMediaType item : event.build()) {
+                if (item.getData() instanceof Message message) {
+                    messages.add(message);
+                }
+            }
         }
     }
 

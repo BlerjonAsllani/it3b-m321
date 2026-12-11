@@ -61,11 +61,14 @@
 
 **Schnittstellen:** Stream-Endpoint liest `Last-Event-ID`; Puffer liefert geordnete Ereignisse nach ID für denselben Raum und markiert unbekannte/abgelaufene IDs mit HTTP 410.
 
-- [ ] Test zuerst: `LiveDeliveryIntegrationTest.replaysExactlyMessagesAfterLastEventIdThenContinuesLive` sendet Marker plus 50 Nachrichten, trennt 10 s und prüft Reihenfolge, Einmaligkeit und Fortsetzung.
-- [ ] RED: `mvn -pl chat-service -Dtest=LiveDeliveryIntegrationTest#replaysExactlyMessagesAfterLastEventIdThenContinuesLive test` scheitert ohne Replay.
-- [ ] GREEN: begrenzten geordneten Puffer und lückenfreien Übergang zwischen Snapshot und Live-Registrierung implementieren; fremde Räume ablehnen.
-- [ ] Prüfen: Replay-Test sowie Task-2-Tests grün.
-- [ ] KI-Prüfschritt mit Lernfragen, danach eigener deutschsprachiger Commit.
+- [x] Test zuerst: `LiveDeliveryIntegrationTest.replaysExactlyMessagesAfterLastEventIdThenContinuesLive` sendet Marker plus 50 Nachrichten, trennt 10 s und prüft Reihenfolge, Einmaligkeit und Fortsetzung.
+- [x] RED: `mvn -pl chat-service -Dtest=LiveDeliveryIntegrationTest#replaysExactlyMessagesAfterLastEventIdThenContinuesLive test` scheitert ohne Replay.
+- [x] GREEN: begrenzten geordneten Puffer und lückenfreien Übergang zwischen Snapshot und Live-Registrierung implementieren; fremde Räume ablehnen.
+- [x] Prüfen: Replay-Test sowie Task-2-Tests grün.
+- [x] KI-Prüfschritt mit Lernfragen, danach eigener deutschsprachiger Commit.
+
+- Geprüft und korrigiert: Die Lernende nannte zunächst das Verhindern eines geschlossenen Emitters. Korrektur: Die gemeinsame Synchronisierung von Replay und Registrierung verhindert eine Lücke oder Dublette, während `dispatch` auf denselben Lock wartet. Die Antwort zu unbekannter/fremder `Last-Event-ID` war korrekt: HTTP 410, dann Verlauf neu laden.
+- Lokal geprüft: Dispatcher-, Replay- und Queue-Tests bestanden; RabbitMQ-Integrationstest mangels Docker-Laufzeit nicht ausführbar.
 
 ## Task 4: Abnahme, Konfiguration und Dokumentation
 

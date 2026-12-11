@@ -4,6 +4,7 @@ import java.util.UUID;
 
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -27,9 +28,8 @@ public class LiveStreamController {
      * Öffnet einen dauerhaften Ereignisstrom für den angegebenen Raum.
      */
     @GetMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter stream(@RequestParam UUID roomId) {
-        SseEmitter emitter = new SseEmitter(0L);
-        dispatcher.register(roomId, emitter);
-        return emitter;
+    public SseEmitter stream(@RequestParam UUID roomId,
+                             @RequestHeader(value = "Last-Event-ID", required = false) UUID lastEventId) {
+        return dispatcher.openStream(roomId, lastEventId);
     }
 }
