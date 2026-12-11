@@ -69,23 +69,43 @@ services:
     networks:
       - chat-net
 
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    container_name: m321-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-chat}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-chat}
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - chat-net
+
   chat-service:
     build:
       # Gebaut wird aus dem Wurzelverzeichnis, weil der Eltern-POM dazugehoert.
       context: .
       dockerfile: chat-service/Dockerfile
-    container_name: m321-chat-service
     environment:
-      # Innerhalb des Netzes heissen die beiden anderen Dienste schlicht postgres und kafka.
+      # Innerhalb des Netzes heissen die Broker rabbitmq und kafka.
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-chat}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-chat}
       CHAT_TOPIC: ${CHAT_TOPIC}
+      CHAT_DELIVERY_EXCHANGE: ${CHAT_DELIVERY_EXCHANGE}
     depends_on:
       postgres:
         condition: service_healthy
       kafka:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     networks:
       - chat-net

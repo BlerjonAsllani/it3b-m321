@@ -9,10 +9,22 @@ server:
 # Umgebungsvariablen CHAT_TOPIC; ohne sie gilt chat.persist.
 chat:
   topic: ${CHAT_TOPIC:chat.persist}
+  delivery:
+    exchange: ${CHAT_DELIVERY_EXCHANGE:chat.delivery}
 
 spring:
   application:
     name: chat-service
+
+  rabbitmq:
+    # Publisher-Confirms verhindern, dass HTTP 202 vor der Broker-Annahme kommt.
+    publisher-confirm-type: correlated
+    listener:
+      simple:
+        # Höchstens eine unbestätigte Nachricht kommt zu den 999 wartenden dazu.
+        prefetch: 1
+    template:
+      mandatory: true
 
   # Verbindung zur Datenbank aus docker-compose.
   # Zugangsdaten stehen hier im Klartext, weil das eine Uebungsumgebung ist.

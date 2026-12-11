@@ -6,6 +6,8 @@ import java.util.concurrent.CompletableFuture;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
@@ -24,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * Testet MessageService allein, ohne Spring-Kontext und ohne Docker: KafkaTemplate und
@@ -45,25 +48,35 @@ class MessageServiceTest {
     @SuppressWarnings("unchecked")
     private final KafkaTemplate<String, String> kafkaTemplate = mock(KafkaTemplate.class);
 
+    private final RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+
     private final MessageRepository messageRepository = mock(MessageRepository.class);
 
     /** Denselben Topic-Namen, den die Anwendung aus chat.topic bekommt, reichen wir hier von Hand herein. */
     private static final String TOPIC = "chat.persist";
 
+    private static final String EXCHANGE = "chat.delivery";
+
     private final MessageService messageService =
-            new MessageService(kafkaTemplate, objectMapper, messageRepository, TOPIC);
+            new MessageService(kafkaTemplate, rabbitTemplate, objectMapper, messageRepository,
+                    TOPIC, EXCHANGE);
 
     /**
-     * Prueft, dass eine gesendete Nachricht mit der roomId als Kafka-Schluessel ankommt und
-     * dass der Wert JSON mit allen Feldern ist, inklusive sentAt als lesbarem ISO-Zeitstempel.
+     * Prueft, dass dieselbe Nachricht Kafka und RabbitMQ erreicht und die roomId Kafka-Schluessel bleibt.
      */
     @Test
-    void sendMessageWritesJsonWithRoomIdAsKey() throws Exception {
+    void sendMessagePublishesSameJsonToKafkaAndRabbit() throws Exception {
         RecordMetadata metadata = new RecordMetadata(
                 new TopicPartition(TOPIC, 0), 0L, 0, 0L, 0, 0);
         SendResult<String, String> result = new SendResult<>(null, metadata);
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(result));
+        doAnswer(invocation -> {
+            CorrelationData confirmation = invocation.getArgument(3);
+            confirmation.getFuture().complete(new CorrelationData.Confirm(true, "ack"));
+            return null;
+        }).when(rabbitTemplate).convertAndSend(anyString(), anyString(), anyString(),
+                org.mockito.ArgumentMatchers.any(CorrelationData.class));
 
         NewMessage incoming = new NewMessage(ROOM_ID, "lernende1", "Hallo zusammen");
         messageService.sendMessage(incoming);
@@ -73,9 +86,16 @@ class MessageServiceTest {
         ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> valueCaptor = ArgumentCaptor.forClass(String.class);
         verify(kafkaTemplate).send(topicCaptor.capture(), keyCaptor.capture(), valueCaptor.capture());
+        ArgumentCaptor<String> exchangeCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> rabbitBodyCaptor = ArgumentCaptor.forClass(String.class);
+        verify(rabbitTemplate).convertAndSend(exchangeCaptor.capture(),
+                org.mockito.ArgumentMatchers.anyString(), rabbitBodyCaptor.capture(),
+                org.mockito.ArgumentMatchers.any(CorrelationData.class));
 
         assertEquals(TOPIC, topicCaptor.getValue());
         assertEquals(ROOM_ID.toString(), keyCaptor.getValue());
+        assertEquals(EXCHANGE, exchangeCaptor.getValue());
+        assertEquals(valueCaptor.getValue(), rabbitBodyCaptor.getValue());
 
         JsonNode json = objectMapper.readTree(valueCaptor.getValue());
         assertTrue(json.has("roomId"));

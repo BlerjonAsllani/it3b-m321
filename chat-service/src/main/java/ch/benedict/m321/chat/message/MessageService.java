@@ -13,6 +13,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.kafka.KafkaException;
@@ -23,7 +26,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Fachlogik rund um Nachrichten. Der Controller kennt nur diese Klasse, nicht das
- * Repository und nicht Kafka - so bleibt die Weboberflaeche von der Technik
+ * Repository und nicht die Broker - so bleibt die Weboberflaeche von der Technik
  * dahinter getrennt.
  */
 @Service
@@ -40,11 +43,13 @@ public class MessageService {
     private static final int SEND_TIMEOUT_SECONDS = 5;
 
     private final KafkaTemplate<String, String> kafkaTemplate;
+    private final RabbitTemplate rabbitTemplate;
     private final ObjectMapper objectMapper;
     private final MessageRepository messageRepository;
 
     /** Topic, auf das gesendet wird; kommt aus der Konfiguration (chat.topic). */
     private final String topicName;
+    private final String deliveryExchange;
 
     /**
      * Den ObjectMapper reicht Spring Boot herein. Dessen Jackson-Autokonfiguration schreibt
@@ -52,13 +57,17 @@ public class MessageService {
      * Zahl - anders als der JsonSerializer von Spring Kafka mit seinem eigenen ObjectMapper.
      */
     public MessageService(KafkaTemplate<String, String> kafkaTemplate,
+                          RabbitTemplate rabbitTemplate,
                           ObjectMapper objectMapper,
                           MessageRepository messageRepository,
-                          @Value("${chat.topic}") String topicName) {
+                          @Value("${chat.topic}") String topicName,
+                          @Value("${chat.delivery.exchange}") String deliveryExchange) {
         this.kafkaTemplate = kafkaTemplate;
+        this.rabbitTemplate = rabbitTemplate;
         this.objectMapper = objectMapper;
         this.messageRepository = messageRepository;
         this.topicName = topicName;
+        this.deliveryExchange = deliveryExchange;
     }
 
     /**
@@ -70,11 +79,10 @@ public class MessageService {
     }
 
     /**
-     * Nimmt eine neue Nachricht an und gibt sie an Kafka weiter.
+     * Nimmt eine neue Nachricht an und gibt sie an Kafka und RabbitMQ weiter.
      *
-     * Wichtig: hier wird NICHT in die Datenbank geschrieben. Der chat-service
-     * publiziert nur; gespeichert wird spaeter gebuendelt vom batch-writer
-     * (PLANUNG.md, Abschnitt 2.3).
+     * Wichtig: hier wird NICHT in die Datenbank geschrieben. Kafka speichert die
+     * Nachricht fuer den batch-writer; RabbitMQ liefert seine fluechtige Live-Kopie.
      */
     public Message sendMessage(NewMessage incoming) {
         // Die ID vergeben WIR, nicht die Datenbank. Nur so kann der batch-writer
@@ -101,6 +109,7 @@ public class MessageService {
         // Wir warten auf die Bestaetigung von Kafka. Sonst meldeten wir dem Client
         // "202 angenommen" fuer eine Nachricht, die vielleicht nie angekommen ist.
         SendResult<String, String> result = sendAndWaitForKafka(partitionKey, json, id);
+        sendAndWaitForRabbit(json, id);
 
         // Kafka meldet zurueck, WO die Nachricht gelandet ist. Im Log sieht man so,
         // dass alle Nachrichten eines Raums immer in derselben Partition landen.
@@ -108,6 +117,29 @@ public class MessageService {
         log.info("Nachricht {} liegt auf {} in Partition {} an Offset {}",
                 id, topicName, metadata.partition(), metadata.offset());
         return message;
+    }
+
+    /**
+     * Publiziert dieselbe JSON-Nachricht an den Fanout-Austausch und wartet auf dessen Broker-Bestaetigung.
+     */
+    private void sendAndWaitForRabbit(String json, UUID id) {
+        CorrelationData confirmation = new CorrelationData(id.toString());
+        try {
+            rabbitTemplate.convertAndSend(deliveryExchange, "", json, confirmation);
+            CorrelationData.Confirm result =
+                    confirmation.getFuture().get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!result.isAck()) {
+                throw new AmqpException("RabbitMQ hat die Nachricht abgelehnt: " + result.getReason());
+            }
+        } catch (AmqpException | ExecutionException | TimeoutException failure) {
+            log.warn("Nachricht {} wurde von RabbitMQ nicht bestaetigt: {}", id, failure.toString());
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Live-Nachricht konnte nicht weitergegeben werden - bitte spaeter erneut senden");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Live-Senden wurde unterbrochen");
+        }
     }
 
     /**
