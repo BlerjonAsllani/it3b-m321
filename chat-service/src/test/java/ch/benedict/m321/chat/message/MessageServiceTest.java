@@ -139,4 +139,29 @@ class MessageServiceTest {
                 () -> messageService.sendMessage(incoming));
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exception.getStatusCode());
     }
+
+    /**
+     * Prueft den Teilausfall: Kafka nimmt die Nachricht an, RabbitMQ lehnt die Live-Kopie ab.
+     */
+    @Test
+    void sendMessageAnswers503WhenRabbitRejectsAfterKafkaAccepted() {
+        RecordMetadata metadata = new RecordMetadata(
+                new TopicPartition(TOPIC, 0), 0L, 0, 0L, 0, 0);
+        SendResult<String, String> result = new SendResult<>(null, metadata);
+        when(kafkaTemplate.send(anyString(), anyString(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(result));
+        doAnswer(invocation -> {
+            CorrelationData confirmation = invocation.getArgument(3);
+            confirmation.getFuture().complete(new CorrelationData.Confirm(false, "broker down"));
+            return null;
+        }).when(rabbitTemplate).convertAndSend(anyString(), anyString(), anyString(),
+                org.mockito.ArgumentMatchers.any(CorrelationData.class));
+
+        NewMessage incoming = new NewMessage(ROOM_ID, "lernende1", "Kommt das an?");
+
+        ResponseStatusException exception = assertThrows(ResponseStatusException.class,
+                () -> messageService.sendMessage(incoming));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exception.getStatusCode());
+        verify(kafkaTemplate).send(anyString(), anyString(), anyString());
+    }
 }

@@ -67,7 +67,7 @@
 - [x] Prüfen: Replay-Test sowie Task-2-Tests grün.
 - [x] KI-Prüfschritt mit Lernfragen, danach eigener deutschsprachiger Commit.
 
-- Geprüft und korrigiert: Die Lernende nannte zunächst das Verhindern eines geschlossenen Emitters. Korrektur: Die gemeinsame Synchronisierung von Replay und Registrierung verhindert eine Lücke oder Dublette, während `dispatch` auf denselben Lock wartet. Die Antwort zu unbekannter/fremder `Last-Event-ID` war korrekt: HTTP 410, dann Verlauf neu laden.
+- Geprüft und korrigiert: Die Lernende nannte zunächst das Verhindern eines geschlossenen Emitters. Nach Korrektur erklärte sie richtig, dass die gemeinsame Synchronisierung von Replay und Registrierung eine Lücke oder Dublette verhindert, während `dispatch` auf denselben Lock wartet. Die Antwort zu unbekannter/fremder `Last-Event-ID` war korrekt: HTTP 410, dann Verlauf neu laden.
 - Lokal geprüft: Dispatcher-, Replay- und Queue-Tests bestanden; RabbitMQ-Integrationstest mangels Docker-Laufzeit nicht ausführbar.
 
 ## Task 4: Abnahme, Konfiguration und Dokumentation
@@ -76,11 +76,12 @@
 
 **Schnittstellen:** Compose muss zwei `chat-service`-Instanzen unterstützen; RabbitMQ-Management bleibt intern. README führt RabbitMQ auf und erklärt Start, SSE und Replay.
 
-- [ ] Test zuerst: `LiveDeliveryIntegrationTest.returns503WhenEitherBrokerCannotAcceptMessage` prüft Fehlerstatus und dokumentierte Teilausfallgrenze.
-- [ ] RED: `mvn -pl chat-service -Dtest=LiveDeliveryIntegrationTest test` scheitert bis Fehlerbehandlung ergänzt ist.
-- [ ] GREEN: Ausfallbehandlung und Beispielvariablen ergänzen; README-Stand und messbare Compose-Prüfschritte S2–S6/S8 nachführen.
-- [ ] Prüfen: `mvn clean test` vom Root ist in einem Lauf grün; `docker compose config` ist valide; S2–S8 manuell mit einem frisch gebauten Stack soweit in der Umgebung möglich nachstellen.
-- [ ] Lernfragen und echte Prüfnotiz einholen; deutschsprachiger Commit.
+- [x] Regressionstest ergänzt: `MessageServiceTest.sendMessageAnswers503WhenRabbitRejectsAfterKafkaAccepted` prüft HTTP 503 nach Kafka-Erfolg und RabbitMQ-NACK.
+- [ ] RED: Kein RED beobachtet, weil das Verhalten schon in Task 1 implementiert war; Test bestätigt die vorhandene Behandlung.
+- [x] Beispielvariablen waren bereits in `.env.example`; README um RabbitMQ, SSE, Replay und messbare S1–S8-Schritte ergänzt. Keine Produktionscodeänderung nötig.
+- [ ] Prüfen: gezielter `MessageServiceTest` ist grün (4 Tests); `docker compose --env-file .env.example config -q` und `git diff --check` sind grün. Root `mvn clean test` scheitert in `batch-writer` an fehlendem Docker (3 Testcontainers-Fehler); `chat-service` ist grün. Manuelle S1–S8-Abnahme wegen fehlender Docker-Laufzeit nicht ausgeführt.
+- [x] Lernfragen beantwortet und korrigiert: Zunächst wurde ein atomarer Rollback angenommen. Korrektur: Kafka-Erfolg und Rabbit-NACK sind nicht atomar; Kafka kann speichern, obwohl HTTP 503 zurückkommt. Die Docker-Erklärung zum Root-Testlauf war korrekt.
+- Prüfnotiz: Der Regressionstest bestanden, obwohl die Produktions-Fehlerbehandlung bereits vorher implementiert war; keine Codekorrektur nötig.
 
 ## Abgabe
 
