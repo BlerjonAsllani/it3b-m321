@@ -1,0 +1,85 @@
+# Live-Zustellung — Umsetzungsplan
+
+> KI-erstellter Plan, offen als solcher gekennzeichnet. Nach jedem Schritt müssen die Lernfragen beantwortet und echte Prüfnotizen ergänzt werden; sie werden nicht vorweggenommen.
+
+**Ziel:** Jede Nachricht erreicht per SSE sofort alle verbundenen Clients im selben Raum und kann nach kurzer Trennung über `Last-Event-ID` nachgeholt werden.
+
+**Architektur:** Kafka bleibt der dauerhafte Persistenzpfad. Der `chat-service` publiziert dieselbe Nachricht zusätzlich an einen RabbitMQ-Fanout-Exchange. Jede Service-Instanz hat eine eigene begrenzte ephemere Queue; ein raumbezogener SSE-Dispatcher und Replay-Puffer bedienen ihre lokalen Clients.
+
+**Technik:** Java 21, Spring Boot 3.5, Spring AMQP, Spring MVC `SseEmitter`, RabbitMQ 4 Management, bestehendes Kafka und Maven.
+
+**Grundlage:** `docs/spec-live-zustellung.md` und das Bewertungs-PDF vom 30.10.2026. Die Spezifikation ist ein KI-Entwurf; die Aufgabe verlangt Eigenarbeit daran.
+
+## Globale Vorgaben
+
+- `GET /stream?roomId=…`, `Content-Type: text/event-stream`; SSE-`id` ist die Nachrichten-ID, `data` dasselbe JSON wie `chat.persist`.
+- Eine eigene Queue je Instanz, maximal 1000 Einträge, älteste Live-Kopie bei Überlauf verwerfen; beim Wegfall der Instanz Queue automatisch löschen.
+- Queue, Replay-Puffer und SSE-Registry filtern nach `roomId`; Wiederverbindung spielt nach `Last-Event-ID` lückenlos weiter.
+- `chat-service` bleibt skalierbar ohne `container_name`; keine Java-Streams; deutscher Kommentar über jeder Klasse und Methode.
+- Die Spezifikation verlangt, dass die Lernende sie selbst schreibt. Dieser KI-Entwurf wird deshalb nicht als Eigenleistung ausgegeben.
+- Nachrichten- und Testcode wird als KI-Arbeit kenntlich gemacht. Jede Umsetzungsstufe wird einzeln geprüft; vor jedem Commit beantwortet die Lernende 2–3 Fragen aus `AGENTS.md`.
+
+## Review-Fokus
+
+- Nachricht zwischen Replay-Snapshot und Live-Abo: keine Lücke oder Dublette; Test im Task 3.
+- ID in falschem Raum oder nicht mehr im Puffer: keine fremde/erfundene Wiederholung; Test im Task 3.
+- Spring-Neustart/Scale-down: exklusive Queue wird wirklich entfernt; Test im Task 2.
+- RabbitMQ erreichbar, Kafka ausgefallen (und umgekehrt): `503`/Teilveröffentlichung wird nicht als atomar behauptet; Test im Task 1.
+- Pausierte Instanz bei 5000 Nachrichten: Queue-Limit bleibt 1000 und andere Instanz liefert weiter; Compose-Abnahme in Task 4.
+
+---
+
+## Task 1: RabbitMQ ergänzen und Nachrichten parallel publizieren
+
+**Dateien:** `docker-compose.yml`, `.env.example`, `chat-service/pom.xml`, `chat-service/src/main/resources/application.yml`, `chat-service/src/main/java/ch/benedict/m321/chat/message/MessageService.java`, neue RabbitMQ-Konfiguration und Tests.
+
+**Schnittstellen:** `MessageService` erzeugt einmal `Message` und JSON. Kafka erhält `roomId` als Key; Rabbit erhält dasselbe JSON an `chat.delivery`. Beide Broker-Bestätigungen müssen vor HTTP 202 eintreffen.
+
+- [ ] Test zuerst: `MessageServiceTest.sendMessagePublishesSameJsonToKafkaAndRabbit` prüft identische IDs und JSON sowie Kafka-Key und Exchange.
+- [ ] RED: `mvn -pl chat-service -Dtest=MessageServiceTest test` scheitert wegen fehlender Rabbit-Publikation.
+- [ ] GREEN: Spring-AMQP-Abhängigkeit, RabbitMQ Compose-Service ohne Host-Port, Konfiguration und Publikation ergänzen; bestehende HTTP-Verträge behalten.
+- [ ] Prüfen: `mvn -pl chat-service -Dtest=MessageServiceTest,MessageControllerTest test` ist grün.
+- [ ] KI-Prüfschritt mit Lernfragen, dann ein Commit auf Deutsch mit KI-Kennzeichnung.
+
+## Task 2: Instanz-Queues und raumbezogene SSE-Zustellung
+
+**Dateien:** neue Klassen unter `chat-service/src/main/java/ch/benedict/m321/chat/live/`, `MessageController.java`, neue Integrationstests.
+
+**Schnittstellen:** eine `LiveMessageDispatcher`-Klasse verwaltet lokale SSE-Emitter; eine `LiveMessageListener`-Klasse verarbeitet die instanzeigene Rabbit-Queue; `GET /stream?roomId=…` registriert den Client.
+
+- [ ] Test zuerst: `LiveDeliveryIntegrationTest.deliversOnlyToConnectionsInSameRoom` und `LiveDeliveryIntegrationTest.createsOneBoundQueuePerServiceInstance` verwenden echten RabbitMQ.
+- [ ] RED: `mvn -pl chat-service -Dtest=LiveDeliveryIntegrationTest test` scheitert vor Listener und Endpunkt.
+- [ ] GREEN: eindeutige Queue pro Anwendungsinstanz, `exclusive`, `autoDelete`, `x-max-length=1000`, `x-overflow=drop-head`, Fanout-Bindung und SSE-`id`/`data` implementieren.
+- [ ] Prüfen: beide Integrationstests sind grün; Queue wird bei Context-Ende entfernt.
+- [ ] KI-Prüfschritt mit Lernfragen, dann eigener deutschsprachiger Commit.
+
+## Task 3: Begrenzter Replay-Puffer und `Last-Event-ID`
+
+**Dateien:** Replay-Puffer/Dispatcher unter `chat-service/.../live/`, SSE-Endpunkt, Replay-Integrationstests.
+
+**Schnittstellen:** Stream-Endpoint liest `Last-Event-ID`; Puffer liefert geordnete Ereignisse nach ID für denselben Raum und markiert unbekannte/abgelaufene IDs mit HTTP 410.
+
+- [ ] Test zuerst: `LiveDeliveryIntegrationTest.replaysExactlyMessagesAfterLastEventIdThenContinuesLive` sendet Marker plus 50 Nachrichten, trennt 10 s und prüft Reihenfolge, Einmaligkeit und Fortsetzung.
+- [ ] RED: `mvn -pl chat-service -Dtest=LiveDeliveryIntegrationTest#replaysExactlyMessagesAfterLastEventIdThenContinuesLive test` scheitert ohne Replay.
+- [ ] GREEN: begrenzten geordneten Puffer und lückenfreien Übergang zwischen Snapshot und Live-Registrierung implementieren; fremde Räume ablehnen.
+- [ ] Prüfen: Replay-Test sowie Task-2-Tests grün.
+- [ ] KI-Prüfschritt mit Lernfragen, danach eigener deutschsprachiger Commit.
+
+## Task 4: Abnahme, Konfiguration und Dokumentation
+
+**Dateien:** `README.md`, `.env.example`, bei Bedarf `scripts/szenarien-live.sh`, Integrationstests für Doppel-Broker-Ausfälle.
+
+**Schnittstellen:** Compose muss zwei `chat-service`-Instanzen unterstützen; RabbitMQ-Management bleibt intern. README führt RabbitMQ auf und erklärt Start, SSE und Replay.
+
+- [ ] Test zuerst: `LiveDeliveryIntegrationTest.returns503WhenEitherBrokerCannotAcceptMessage` prüft Fehlerstatus und dokumentierte Teilausfallgrenze.
+- [ ] RED: `mvn -pl chat-service -Dtest=LiveDeliveryIntegrationTest test` scheitert bis Fehlerbehandlung ergänzt ist.
+- [ ] GREEN: Ausfallbehandlung und Beispielvariablen ergänzen; README-Stand und messbare Compose-Prüfschritte S2–S6/S8 nachführen.
+- [ ] Prüfen: `mvn clean test` vom Root ist in einem Lauf grün; `docker compose config` ist valide; S2–S8 manuell mit einem frisch gebauten Stack soweit in der Umgebung möglich nachstellen.
+- [ ] Lernfragen und echte Prüfnotiz einholen; deutschsprachiger Commit.
+
+## Abgabe
+
+- [ ] Spezifikation und Plan im Fork `origin/main` pushen, bevor Task 1 beginnt.
+- [ ] Pro Implementierungstask einen Commit nach erfolgreicher Prüfung.
+- [ ] Änderungen auf `main` pushen, danach Tag `bewertung-2` setzen und pushen.
+- [ ] Vor dem Tag `git status` und `git ls-files .env` prüfen. `.env` und Geheimnisse nie hinzufügen.
