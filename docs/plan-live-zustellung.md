@@ -13,7 +13,7 @@
 ## Globale Vorgaben
 
 - `GET /stream?roomId=…`, `Content-Type: text/event-stream`; SSE-`id` ist die Nachrichten-ID, `data` dasselbe JSON wie `chat.persist`.
-- Eine eigene Queue je Instanz, maximal 1000 Einträge, älteste Live-Kopie bei Überlauf verwerfen; beim Wegfall der Instanz Queue automatisch löschen.
+- Eine eigene Queue je Instanz, 999 wartende plus höchstens 1 unbestätigte Nachricht (Consumer-Pre-fetch 1), älteste Live-Kopie bei Überlauf verwerfen; beim Wegfall der Instanz Queue automatisch löschen.
 - Queue, Replay-Puffer und SSE-Registry filtern nach `roomId`; Wiederverbindung spielt nach `Last-Event-ID` lückenlos weiter.
 - `chat-service` bleibt skalierbar ohne `container_name`; keine Java-Streams; deutscher Kommentar über jeder Klasse und Methode.
 - Die Spezifikation verlangt, dass die Lernende sie selbst schreibt. Dieser KI-Entwurf wird deshalb nicht als Eigenleistung ausgegeben.
@@ -25,7 +25,7 @@
 - ID in falschem Raum oder nicht mehr im Puffer: keine fremde/erfundene Wiederholung; Test im Task 3.
 - Spring-Neustart/Scale-down: exklusive Queue wird wirklich entfernt; Test im Task 2.
 - RabbitMQ erreichbar, Kafka ausgefallen (und umgekehrt): `503`/Teilveröffentlichung wird nicht als atomar behauptet; Test im Task 1.
-- Pausierte Instanz bei 5000 Nachrichten: Queue-Limit bleibt 1000 und andere Instanz liefert weiter; Compose-Abnahme in Task 4.
+- Pausierte Instanz bei 5000 Nachrichten: 999 wartende plus höchstens 1 unbestätigte Nachricht, andere Instanz liefert weiter; Compose-Abnahme in Task 4.
 
 ---
 
@@ -40,6 +40,7 @@
 - [ ] GREEN: Spring-AMQP-Abhängigkeit, RabbitMQ Compose-Service ohne Host-Port, Konfiguration und Publikation ergänzen; bestehende HTTP-Verträge behalten.
 - [ ] Prüfen: `mvn -pl chat-service -Dtest=MessageServiceTest,MessageControllerTest test` ist grün.
 - [ ] KI-Prüfschritt mit Lernfragen, dann ein Commit auf Deutsch mit KI-Kennzeichnung.
+- Geprüft und korrigiert: Die Lernende erklärte Kafka mit `roomId`-Schlüssel plus identischem JSON auf RabbitMQ, den Confirm vor HTTP 202 sowie den möglichen Teilausfall mit Kafka-Erfolg und HTTP 503. Antworten korrekt; keine Codekorrektur nötig.
 
 ## Task 2: Instanz-Queues und raumbezogene SSE-Zustellung
 
@@ -49,9 +50,10 @@
 
 - [ ] Test zuerst: `LiveDeliveryIntegrationTest.deliversOnlyToConnectionsInSameRoom` und `LiveDeliveryIntegrationTest.createsOneBoundQueuePerServiceInstance` verwenden echten RabbitMQ.
 - [ ] RED: `mvn -pl chat-service -Dtest=LiveDeliveryIntegrationTest test` scheitert vor Listener und Endpunkt.
-- [ ] GREEN: eindeutige Queue pro Anwendungsinstanz, `exclusive`, `autoDelete`, `x-max-length=1000`, `x-overflow=drop-head`, Fanout-Bindung und SSE-`id`/`data` implementieren.
+- [ ] GREEN: eindeutige Queue pro Anwendungsinstanz, `exclusive`, `autoDelete`, `x-max-length=999`, Consumer-`prefetch=1`, `x-overflow=drop-head`, Fanout-Bindung und SSE-`id`/`data` implementieren.
 - [ ] Prüfen: beide Integrationstests sind grün; Queue wird bei Context-Ende entfernt.
 - [ ] KI-Prüfschritt mit Lernfragen, dann eigener deutschsprachiger Commit.
+- Geprüft und korrigiert: Die Lernende erklärte, dass getrennte exklusive autoDelete-Queues je Instanz je eine Fanout-Kopie erhalten und beim Wegfall verschwinden; der Dispatcher indiziert SSE-Verbindungen nach roomId. Antworten korrekt; keine Codekorrektur nötig.
 
 ## Task 3: Begrenzter Replay-Puffer und `Last-Event-ID`
 
@@ -83,3 +85,7 @@
 - [ ] Pro Implementierungstask einen Commit nach erfolgreicher Prüfung.
 - [ ] Änderungen auf `main` pushen, danach Tag `bewertung-2` setzen und pushen.
 - [ ] Vor dem Tag `git status` und `git ls-files .env` prüfen. `.env` und Geheimnisse nie hinzufügen.
+
+## Planänderung nach dem ersten Push
+
+- 11.12.2026: Queue-Limit von 1000 auf 999 wartende Nachrichten plus `prefetch=1` geändert. Grund: RabbitMQ zählt unbestätigte Lieferungen nicht gegen `x-max-length`; so bleibt die im Szenario gemessene Gesamtzahl aus wartenden und unbestätigten Nachrichten bei höchstens 1000. Der Grund ist anhand der [RabbitMQ-Dokumentation zu Queue-Limits](https://www.rabbitmq.com/docs/maxlength) geprüft.

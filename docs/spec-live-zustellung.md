@@ -14,7 +14,7 @@ Der Austausch `chat.delivery` ist vom Typ `fanout`. Der Routing-Schlüssel wird 
 
 ## Queue-Vertrag
 
-Beim Start erzeugt jede `chat-service`-Instanz eine eigene Queue mit eindeutiger Instanz-ID und bindet sie an `chat.delivery`. Die Queue ist nicht dauerhaft, exklusiv für die Instanzverbindung und `auto-delete`: beim Herunterfahren oder Verbindungsverlust wird sie entfernt. Sie hat `x-max-length=1000` und `x-overflow=drop-head`; bei voller Queue wird die älteste noch nicht zugestellte Live-Kopie verworfen, damit eine pausierte Instanz den Broker nicht unbegrenzt belegt. Persistenzkopien auf Kafka sind davon unabhängig.
+Beim Start erzeugt jede `chat-service`-Instanz eine eigene Queue mit eindeutiger Instanz-ID und bindet sie an `chat.delivery`. Die Queue ist nicht dauerhaft, exklusiv für die Instanzverbindung und `auto-delete`: beim Herunterfahren oder Verbindungsverlust wird sie entfernt. Sie hat `x-max-length=999`, `x-overflow=drop-head` und Consumer-`prefetch=1`. RabbitMQ zählt unbestätigte Lieferungen nicht gegen `x-max-length`; damit bleiben höchstens 999 wartende plus eine unbestätigte Nachricht in der pausierten Queue. Bei voller Queue wird die älteste wartende Live-Kopie verworfen. Persistenzkopien auf Kafka sind davon unabhängig.
 
 Ein RabbitMQ-Listener je Queue liest die Nachricht. Die Instanz legt sie in einen begrenzten Replay-Puffer und sendet sie an alle SSE-Verbindungen mit passender `roomId`. Nachrichten anderer Räume werden nie an diese Verbindung gesendet.
 
@@ -37,7 +37,7 @@ Alle Zeitgrenzen sind Obergrenzen aus dem Bewertungsauftrag. Die Tests laufen in
 | S3 | Bei zwei Service-Instanzen erhalten zwei Raum-A-Clients je 400 eindeutige Ereignisse genau einmal und pro Absender in Reihenfolge; Raum B erhält null. | Zwei Instanzen mit `--scale chat-service=2`; je 200 POSTs an jede Instanz; SSE-IDs und JSON zählen |
 | S4 | Zwei Instanzen haben je eine Queue und einen Consumer; nach Skalierung auf eins ist die entfernte Queue spätestens nach 30 s weg. Kafka-Topics bleiben bestehen. | RabbitMQ-Management-API/CLI und `docker compose ps` vor und nach `--scale chat-service=1` |
 | S5 | Bei gestopptem `batch-writer` und PostgreSQL erscheinen 100 Nachrichten innerhalb 5 s live; nach Neustart stehen alle 100 in PostgreSQL. | SSE-Zähler; danach `SELECT count(*)` |
-| S6 | Eine pausierte Instanz hat höchstens 1000 wartende Queue-Einträge; die aktive Instanz zeigt alle 5000; nach Resume empfängt die pausierte Instanz neue Nachrichten. | Queue-Länge über RabbitMQ-Management-API/CLI; zwei SSE-Clients |
+| S6 | Eine pausierte Instanz hat höchstens 1000 Queue-Einträge insgesamt (999 wartend, höchstens 1 unbestätigt); die aktive Instanz zeigt alle 5000; nach Resume empfängt die pausierte Instanz neue Nachrichten. | `messages_ready` und `messages_unacknowledged` über RabbitMQ-Management-API/CLI; zwei SSE-Clients |
 | S7 | Nach einer empfangenen ID, 50 weiteren Nachrichten und 10 s Trennung liefert `Last-Event-ID` genau die 50 fehlenden in Reihenfolge, danach Live-Ereignisse ohne Duplikat. | SSE-Integrationstest mit echtem RabbitMQ |
 | S8 | Kein `container_name` beim `chat-service`, keine Java-Streams, Kommentar über jeder Klasse und Methode, keine `.env` im Git. | Quelltext-Scan und `git ls-files .env` |
 
